@@ -1,0 +1,23 @@
+name: EmpressLauncher
+options:
+  bundleIdPrefix: com.empress
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  EmpressLauncher:
+    type: application
+    platform: iOS
+    sources: [EmpressLauncher]
+    info:
+      path: EmpressLauncher/Info.plist
+      properties:
+        CFBundleDisplayName: Empress Launcher
+        UILaunchScreen: {}
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.empress.launcher
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
