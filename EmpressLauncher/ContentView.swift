@@ -1,4 +1,4 @@
-import SwiftUI
+ import SwiftUI
 
 extension View {
     @ViewBuilder
@@ -110,9 +110,11 @@ struct GlassButton: View {
 struct ContentView: View {
     @StateObject private var installer = Installer()
     @AppStorage("username") private var username = "Player"
+    @AppStorage("server") private var server = ""
     @State private var releasesOnly = true
     @State private var selected: VersionManifest.Entry?
     @State private var showAlert = false
+    @State private var launchNote = ""
 
     var shown: [VersionManifest.Entry] {
         installer.versions.filter { !releasesOnly || $0.type == "release" }
@@ -137,6 +139,14 @@ struct ContentView: View {
                 .padding(.top, 8)
 
                 TextField("Ник", text: $username)
+                    .foregroundStyle(.white)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .glass(cornerRadius: 18)
+
+                TextField("Сервер (например, play.example.com:25565)", text: $server)
                     .foregroundStyle(.white)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
@@ -188,6 +198,10 @@ struct ContentView: View {
                     GlassButton(title: "Играть", icon: "play.fill",
                                 tint: Color.purple.opacity(0.8),
                                 enabled: canPlay) {
+                        launchNote = Launcher.prepare(root: installer.root,
+                                                      version: selected?.id ?? "",
+                                                      name: username,
+                                                      server: server)
                         showAlert = true
                     }
                 }
@@ -200,7 +214,7 @@ struct ContentView: View {
         .alert("Запуск", isPresented: $showAlert) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Java-рантайм и графический слой подключим следующим шагом.")
+            Text(launchNote)
         }
     }
 }
