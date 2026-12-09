@@ -1,60 +1,206 @@
 import SwiftUI
 
+extension View {
+    @ViewBuilder
+    func glass(cornerRadius: CGFloat = 24, tint: Color? = nil, interactive: Bool = false) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let base: Glass = interactive ? Glass.regular.interactive() : Glass.regular
+            let g: Glass = tint == nil ? base : base.tint(tint)
+            self.glassEffect(g, in: .rect(cornerRadius: cornerRadius))
+        } else {
+            self.frostedFallback(cornerRadius: cornerRadius, tint: tint)
+        }
+        #else
+        self.frostedFallback(cornerRadius: cornerRadius, tint: tint)
+        #endif
+    }
+
+    func frostedFallback(cornerRadius: CGFloat, tint: Color?) -> some View {
+        self
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(.ultraThinMaterial)
+            )
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill((tint ?? .clear).opacity(0.35))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.05)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1
+                    )
+            )
+    }
+}
+
+struct Backdrop: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.07, green: 0.03, blue: 0.22),
+                         Color(red: 0.30, green: 0.10, blue: 0.55),
+                         Color(red: 0.75, green: 0.25, blue: 0.60)],
+                startPoint: .topLeading, endPoint: .bottomTrailing)
+            Circle().fill(Color.pink.opacity(0.55)).frame(width: 300).blur(radius: 80).offset(x: 130, y: -260)
+            Circle().fill(Color.blue.opacity(0.50)).frame(width: 320).blur(radius: 90).offset(x: -140, y: 80)
+            Circle().fill(Color.purple.opacity(0.60)).frame(width: 280).blur(radius: 80).offset(x: 120, y: 330)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+struct VersionRow: View {
+    let v: VersionManifest.Entry
+    let installed: Bool
+    let selected: Bool
+
+    var kind: String {
+        switch v.type {
+        case "release": return "Релиз"
+        case "snapshot": return "Снапшот"
+        default: return "Старая версия"
+        }
+    }
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(v.id).font(.system(.headline, design: .rounded)).foregroundStyle(.white)
+                Text(kind).font(.caption).foregroundStyle(.white.opacity(0.6))
+            }
+            Spacer()
+            if installed {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            } else if selected {
+                Image(systemName: "circle.inset.filled").foregroundStyle(.white.opacity(0.9))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .glass(cornerRadius: 18, tint: selected ? Color.purple.opacity(0.7) : nil, interactive: true)
+    }
+}
+
+struct GlassButton: View {
+    let title: String
+    let icon: String
+    var tint: Color? = nil
+    var enabled = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.system(.headline, design: .rounded))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .glass(cornerRadius: 22, tint: tint, interactive: true)
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.4)
+        .disabled(!enabled)
+    }
+}
+
 struct ContentView: View {
     @StateObject private var installer = Installer()
     @AppStorage("username") private var username = "Player"
     @State private var releasesOnly = true
     @State private var selected: VersionManifest.Entry?
-    @State private var alert = false
+    @State private var showAlert = false
 
     var shown: [VersionManifest.Entry] {
         installer.versions.filter { !releasesOnly || $0.type == "release" }
     }
 
+    var canPlay: Bool {
+        guard let s = selected else { return false }
+        return installer.isInstalled(s.id)
+    }
+
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
+        ZStack {
+            Backdrop()
+            VStack(spacing: 14) {
+                HStack(spacing: 10) {
+                    Image(systemName: "crown.fill").font(.title).foregroundStyle(.white)
+                    Text("Empress")
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                    Spacer()
+                }
+                .padding(.top, 8)
+
                 TextField("Ник", text: $username)
-                    .textFieldStyle(.roundedBorder)
+                    .foregroundStyle(.white)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
-                Toggle("Только релизы", isOn: $releasesOnly)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .glass(cornerRadius: 18)
 
-                List(shown, selection: $selected) { v in
-                    HStack {
-                        Text(v.id)
-                        Spacer()
-                        if installer.isInstalled(v.id) {
-                            Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
+                Picker("", selection: $releasesOnly) {
+                    Text("Релизы").tag(true)
+                    Text("Все версии").tag(false)
+                }
+                .pickerStyle(.segmented)
+
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 10) {
+                        ForEach(shown) { v in
+                            VersionRow(v: v,
+                                       installed: installer.isInstalled(v.id),
+                                       selected: selected == v)
+                                .onTapGesture { selected = v }
                         }
                     }
-                    .tag(v)
+                    .padding(.vertical, 4)
                 }
-                .listStyle(.plain)
 
-                if installer.busy { ProgressView(value: installer.progress) }
-                Text(installer.status).font(.footnote).foregroundColor(.secondary)
+                VStack(spacing: 8) {
+                    if installer.busy {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(.white.opacity(0.18))
+                                Capsule()
+                                    .fill(LinearGradient(colors: [.pink, .purple],
+                                                         startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: geo.size.width * installer.progress)
+                            }
+                        }
+                        .frame(height: 8)
+                    }
+                    Text(installer.status)
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.7))
+                }
 
-                HStack {
-                    Button("Скачать") {
+                HStack(spacing: 12) {
+                    GlassButton(title: "Скачать", icon: "arrow.down.circle",
+                                enabled: selected != nil && !installer.busy) {
                         if let s = selected { Task { await installer.install(s) } }
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(selected == nil || installer.busy)
-
-                    Button("Играть") { alert = true }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(selected == nil || !(selected.map { installer.isInstalled($0.id) } ?? false))
+                    GlassButton(title: "Играть", icon: "play.fill",
+                                tint: Color.purple.opacity(0.8),
+                                enabled: canPlay) {
+                        showAlert = true
+                    }
                 }
             }
-            .padding()
-            .navigationTitle("Empress Launcher")
-            .task { await installer.loadVersions() }
-            .alert("Запуск", isPresented: $alert) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("Java-рантайм и графический слой подключим следующим шагом.")
-            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 8)
+        }
+        .preferredColorScheme(.dark)
+        .task { await installer.loadVersions() }
+        .alert("Запуск", isPresented: $showAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Java-рантайм и графический слой подключим следующим шагом.")
         }
     }
 }
