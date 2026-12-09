@@ -115,6 +115,7 @@ struct ContentView: View {
     @State private var selected: VersionManifest.Entry?
     @State private var showAlert = false
     @State private var launchNote = ""
+    @State private var jitOn = false
 
     var shown: [VersionManifest.Entry] {
         installer.versions.filter { !releasesOnly || $0.type == "release" }
@@ -137,6 +138,16 @@ struct ContentView: View {
                     Spacer()
                 }
                 .padding(.top, 8)
+
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(jitOn ? Color.green : Color.red)
+                        .frame(width: 10, height: 10)
+                    Text(jitOn ? "JIT включён" : "JIT выключен")
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.8))
+                    Spacer()
+                }
 
                 TextField("Ник", text: $username)
                     .foregroundStyle(.white)
@@ -210,6 +221,9 @@ struct ContentView: View {
             .padding(.bottom, 8)
         }
         .preferredColorScheme(.dark)
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+            jitOn = JIT.debuggerAttached
+        }
         .task { await installer.loadVersions() }
         .alert("Запуск", isPresented: $showAlert) {
             Button("OK", role: .cancel) {}
