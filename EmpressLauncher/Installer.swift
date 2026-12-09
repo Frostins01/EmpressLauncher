@@ -1,5 +1,37 @@
 import Foundation
 
+enum Net {
+    static let session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.httpMaximumConnectionsPerHost = 64
+        c.timeoutIntervalForRequest = 30
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.urlCache = nil
+        return URLSession(configuration: c)
+    }()
+
+    static func fetch(_ url: URL, to dest: URL) async throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: dest.path) { return }
+        try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var lastError: Error = URLError(.unknown)
+        for _ in 0..<3 {
+            do {
+                let (tmp, resp) = try await session.download(from: url)
+                if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                    throw URLError(.badServerResponse)
+                }
+                try? fm.removeItem(at: dest)
+                try fm.moveItem(at: tmp, to: dest)
+                return
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+}
+
 @MainActor
 final class Installer: ObservableObject {
     @Published var versions: [VersionManifest.Entry] = []
@@ -8,6 +40,7 @@ final class Installer: ObservableObject {
     @Published var busy = false
 
     static let manifestURL = URL(string: "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")!
+    private let concurrency = 64
 
     var root: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -16,7 +49,7 @@ final class Installer: ObservableObject {
 
     func loadVersions() async {
         do {
-            let (data, _) = try await URLSession.shared.data(from: Self.manifestURL)
+            let (data, _) = try await Net.session.data(from: Self.manifestURL)
             versions = try JSONDecoder().decode(VersionManifest.self, from: data).versions
             status = "Версий: \(versions.count)"
         } catch {
@@ -28,63 +61,58 @@ final class Installer: ObservableObject {
         FileManager.default.fileExists(atPath: root.appendingPathComponent("versions/\(id)/\(id).jar").path)
     }
 
-    private func download(_ url: URL, to dest: URL) async throws {
-        if FileManager.default.fileExists(atPath: dest.path) { return }
-        try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let (tmp, resp) = try await URLSession.shared.download(from: url)
-        if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
-            throw URLError(.badServerResponse)
-        }
-        try FileManager.default.moveItem(at: tmp, to: dest)
-    }
-
     func install(_ entry: VersionManifest.Entry) async {
         busy = true
         progress = 0
         defer { busy = false }
         do {
+            let root = self.root
             let vdir = root.appendingPathComponent("versions/\(entry.id)")
             status = "Метаданные версии…"
             let jsonURL = vdir.appendingPathComponent("\(entry.id).json")
-            try await download(entry.url, to: jsonURL)
+            try await Net.fetch(entry.url, to: jsonURL)
             let detail = try JSONDecoder().decode(VersionDetail.self, from: Data(contentsOf: jsonURL))
 
-            let libs = detail.libraries.filter { $0.allowed }.compactMap { $0.downloads?.artifact }
             let assetIdx = root.appendingPathComponent("assets/indexes/\(detail.assetIndex.id).json")
-            try await download(detail.assetIndex.url, to: assetIdx)
+            try await Net.fetch(detail.assetIndex.url, to: assetIdx)
             let index = try JSONDecoder().decode(AssetIndexFile.self, from: Data(contentsOf: assetIdx))
 
-            let total = Double(libs.count + index.objects.count + 1)
-            var done = 0.0
-
-            status = "Клиент…"
-            try await download(detail.downloads.client.url, to: vdir.appendingPathComponent("\(entry.id).jar"))
-            done += 1; progress = done / total
-
-            status = "Библиотеки…"
-            for lib in libs {
-                guard let path = lib.path else { continue }
-                try await download(lib.url, to: root.appendingPathComponent("libraries/\(path)"))
-                done += 1; progress = done / total
-            }
-
-            status = "Ассеты…"
-            var batch: [(String, URL)] = []
-            for (_, o) in index.objects {
-                let p = String(o.hash.prefix(2)) + "/" + o.hash
-                batch.append((p, URL(string: "https://resources.download.minecraft.net/\(p)")!))
-            }
-            for chunk in stride(from: 0, to: batch.count, by: 16) {
-                let slice = batch[chunk..<min(chunk + 16, batch.count)]
-                try await withThrowingTaskGroup(of: Void.self) { group in
-                    for (p, u) in slice {
-                        let dest = root.appendingPathComponent("assets/objects/\(p)")
-                        group.addTask { try await self.download(u, to: dest) }
-                    }
-                    try await group.waitForAll()
+            var jobs: [(URL, URL)] = []
+            jobs.append((detail.downloads.client.url, vdir.appendingPathComponent("\(entry.id).jar")))
+            for lib in detail.libraries where lib.allowed {
+                if let art = lib.downloads?.artifact, let path = art.path {
+                    jobs.append((art.url, root.appendingPathComponent("libraries/\(path)")))
                 }
-                done += Double(slice.count); progress = done / total
             }
+            for obj in index.objects.values {
+                let p = String(obj.hash.prefix(2)) + "/" + obj.hash
+                if let u = URL(string: "https://resources.download.minecraft.net/\(p)") {
+                    jobs.append((u, root.appendingPathComponent("assets/objects/\(p)")))
+                }
+            }
+
+            let total = jobs.count
+            var done = 0
+            status = "Скачивание…"
+
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                var it = jobs.makeIterator()
+                for _ in 0..<concurrency {
+                    guard let j = it.next() else { break }
+                    group.addTask { try await Net.fetch(j.0, to: j.1) }
+                }
+                while try await group.next() != nil {
+                    done += 1
+                    if done % 25 == 0 || done == total {
+                        progress = Double(done) / Double(total)
+                        status = "Скачано \(done) из \(total)"
+                    }
+                    if let j = it.next() {
+                        group.addTask { try await Net.fetch(j.0, to: j.1) }
+                    }
+                }
+            }
+            progress = 1
             status = "Готово: \(entry.id)"
         } catch {
             status = "Ошибка: \(error.localizedDescription)"
